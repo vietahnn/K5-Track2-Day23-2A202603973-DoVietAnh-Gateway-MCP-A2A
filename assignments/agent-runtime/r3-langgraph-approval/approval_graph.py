@@ -39,8 +39,7 @@ class RefundState(TypedDict, total=False):
 
 def thread_config(user_id: str, handle: str) -> dict:
     """Config cho graph.invoke: {"configurable": {"thread_id": "<user_id>:<handle>"}}."""
-    # TODO R3.1
-    raise NotImplementedError("TODO R3.1: thread_config")
+    return {"configurable": {"thread_id": f"{user_id}:{handle}"}}
 
 
 def build_graph(payments, notifier) -> StateGraph:
@@ -49,39 +48,52 @@ def build_graph(payments, notifier) -> StateGraph:
     # Tên node CỐ ĐỊNH (test kiểm tra): "validate", "notify", "approval", "refund", "reject"
 
     def validate(state: RefundState) -> dict:
-        # TODO R3.2: amount <= 0 → {"status": "invalid"}; ngược lại không đổi gì ({}).
-        raise NotImplementedError("TODO R3.2: validate")
+        if state["amount"] <= 0:
+            return {"status": "invalid"}
+        return {}
 
     def route_after_validate(state: RefundState) -> str:
-        # TODO R3.3: invalid → END;  amount <= THRESHOLD → "refund";  còn lại → "notify"
-        raise NotImplementedError("TODO R3.3: route_after_validate")
+        if state.get("status") == "invalid":
+            return END
+        if state["amount"] <= THRESHOLD:
+            return "refund"
+        return "notify"
 
     def notify(state: RefundState) -> dict:
-        # TODO R3.4: gọi notifier.send(order_id, amount). Vì sao node này phải tách khỏi approval?
-        raise NotImplementedError("TODO R3.4: notify")
+        # Tách riêng khỏi approval để khi resume chạy lại node approval từ đầu không gửi thông báo lần hai
+        notifier.send(state["order_id"], state["amount"])
+        return {}
 
     def approval(state: RefundState) -> dict:
-        # TODO R3.5: decision = interrupt({"order_id": ..., "amount": ...})
-        #            approved = decision sau khi strip() + lower() có bằng "approve" không
-        raise NotImplementedError("TODO R3.5: approval")
+        decision = interrupt({"order_id": state["order_id"], "amount": state["amount"]})
+        approved = str(decision).strip().lower() == "approve"
+        return {"approved": approved}
 
     def route_after_approval(state: RefundState) -> str:
-        # TODO R3.6: approved → "refund"; ngược lại → "reject"
-        raise NotImplementedError("TODO R3.6: route_after_approval")
+        return "refund" if state.get("approved") else "reject"
 
     def refund(state: RefundState, config: RunnableConfig) -> dict:
-        # TODO R3.7: key = f"{thread_id}:refund" (thread_id lấy từ config["configurable"]);
-        #            gọi payments.refund(order_id, amount, idempotency_key=key)
-        #            trả {"status": "refunded", "refund_id": result["id"]}
-        raise NotImplementedError("TODO R3.7: refund")
+        thread_id = config["configurable"]["thread_id"]
+        key = f"{thread_id}:refund"
+        result = payments.refund(state["order_id"], state["amount"], idempotency_key=key)
+        return {"status": "refunded", "refund_id": result["id"]}
 
     def reject(state: RefundState) -> dict:
         return {"status": "rejected"}
 
     g = StateGraph(RefundState)
-    # TODO R3.8: add_node cho 5 node, add_edge(START, "validate"),
-    #            add_conditional_edges("validate", route_after_validate, ["refund", "notify", END]),
-    #            notify → approval, add_conditional_edges("approval", ...), refund → END, reject → END
+    g.add_node("validate", validate)
+    g.add_node("notify", notify)
+    g.add_node("approval", approval)
+    g.add_node("refund", refund)
+    g.add_node("reject", reject)
+
+    g.add_edge(START, "validate")
+    g.add_conditional_edges("validate", route_after_validate, ["refund", "notify", END])
+    g.add_edge("notify", "approval")
+    g.add_conditional_edges("approval", route_after_approval, ["refund", "reject"])
+    g.add_edge("refund", END)
+    g.add_edge("reject", END)
     return g
 
 if __name__ == "__main__":
